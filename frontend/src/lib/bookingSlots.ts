@@ -3,9 +3,7 @@ import {
   MINUTES_STEP,
   WORK_END_MINUTES,
   WORK_START_MINUTES,
-  alignMinutesUp,
   addDays,
-  compareDateParts,
   formatHm,
   isoDateFromParts,
   minutesFromParts,
@@ -32,7 +30,8 @@ export function buildDefaultSlot(timezone: string): FilterSlot {
     day: now.day,
   });
 
-  let alignedMinutes = alignMinutesUp(minutesFromParts(now));
+  // Начало строго позже текущего времени, в том числе ровно на границе шага.
+  let alignedMinutes = (Math.floor(minutesFromParts(now) / MINUTES_STEP) + 1) * MINUTES_STEP;
   let isoDate = todayIso;
 
   if (alignedMinutes > WORK_END_MINUTES - MINUTES_STEP) {
@@ -47,8 +46,43 @@ export function buildDefaultSlot(timezone: string): FilterSlot {
   return {
     isoDate,
     startTime,
-    durationMinutes: 60,
+    durationMinutes: Math.min(60, maxDurationForStart(startTime)),
   };
+}
+
+export function clampSlotDuration(slot: FilterSlot): FilterSlot {
+  return {
+    ...slot,
+    durationMinutes: Math.min(slot.durationMinutes, maxDurationForStart(slot.startTime)),
+  };
+}
+
+export function slotFromSearchParams(params: URLSearchParams): FilterSlot | null {
+  const isoDate = params.get('date') ?? '';
+  const startTime = params.get('start') ?? '';
+  const durationMinutes = Number(params.get('duration'));
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate) || !/^\d{2}:\d{2}$/.test(startTime)) {
+    return null;
+  }
+
+  const date = partsFromIsoDate(isoDate);
+  const actualDate = new Date(Date.UTC(date.year, date.month - 1, date.day));
+  if (
+    actualDate.getUTCFullYear() !== date.year ||
+    actualDate.getUTCMonth() + 1 !== date.month ||
+    actualDate.getUTCDate() !== date.day
+  ) return null;
+
+  const [hour, minute] = startTime.split(':').map(Number);
+  const startMinutes = hour * 60 + minute;
+  if (
+    minute >= 60 || minute % MINUTES_STEP !== 0 ||
+    startMinutes < WORK_START_MINUTES || startMinutes > WORK_END_MINUTES - MINUTES_STEP ||
+    !DEFAULT_DURATION_OPTIONS.includes(durationMinutes) ||
+    durationMinutes > maxDurationForStart(startTime)
+  ) return null;
+
+  return { isoDate, startTime, durationMinutes };
 }
 
 export function computeMinIsoDate(timezone: string): string {
@@ -98,9 +132,6 @@ export function isSlotWithinAdvanceLimit(
   slot: FilterSlot,
   timezone: string,
 ): boolean {
-  const now = nowInZone(timezone);
-  const nowParts = { year: now.year, month: now.month, day: now.day };
-  const maxParts = addDays(nowParts, MAX_ADVANCE_DAYS);
-  const slotDate = partsFromIsoDate(slot.isoDate);
-  return compareDateParts(slotDate, maxParts) <= 0;
+  const { startsAt } = slotToInterval(slot, timezone);
+  return startsAt.getTime() - Date.now() <= MAX_ADVANCE_DAYS * 24 * 60 * 60 * 1000;
 }

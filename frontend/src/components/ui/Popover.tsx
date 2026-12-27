@@ -19,19 +19,22 @@ export function Popover({ trigger, children, align = 'left', className }: Popove
         setOpen(false);
       }
     };
-    const onEsc = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onEsc);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onEsc);
-    };
+    return () => window.removeEventListener('mousedown', onDown);
   }, [open]);
 
   return (
-    <div ref={ref} className={['relative inline-block', className ?? ''].join(' ')}>
+    <div
+      ref={ref}
+      onKeyDown={(event) => {
+        if (!open || event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        ref.current?.querySelector('button')?.focus();
+      }}
+      className={['relative inline-block', className ?? ''].join(' ')}
+    >
       {trigger({ open, toggle: () => setOpen((v) => !v) })}
       {open && (
         <div
@@ -40,7 +43,10 @@ export function Popover({ trigger, children, align = 'left', className }: Popove
             align === 'right' ? 'right-0' : 'left-0',
           ].join(' ')}
         >
-          {children(() => setOpen(false))}
+          {children(() => {
+            setOpen(false);
+            ref.current?.querySelector('button')?.focus();
+          })}
         </div>
       )}
     </div>

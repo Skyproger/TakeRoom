@@ -118,6 +118,16 @@ export const createBookingBodySchema: SchemaObject = {
   },
 };
 
+export const rescheduleBookingBodySchema: SchemaObject = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['startsAt', 'endsAt'],
+  properties: {
+    startsAt: { type: 'string', format: 'date-time' },
+    endsAt: { type: 'string', format: 'date-time' },
+  },
+};
+
 export function itemsSchema(item: SchemaObject): SchemaObject {
   return {
     type: 'object',

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { ApiError } from '../../api/errors';
 import type { Booking, RoomSummary } from '../../api/types';
@@ -12,6 +12,7 @@ import { DurationPicker } from './DurationPicker';
 import {
   DEFAULT_DURATION_OPTIONS,
   buildDefaultSlot,
+  clampSlotDuration,
   computeMaxIsoDate,
   computeMinIsoDate,
   isSlotInFuture,
@@ -36,6 +37,8 @@ interface BookingFormModalProps {
   timezone: string;
   initialSlot?: Partial<FilterSlot>;
   onCreated: (booking: Booking) => void;
+  onConflict?: (isoDate: string) => void;
+  bookingToReschedule?: Booking;
 }
 
 interface FormErrors {
@@ -59,10 +62,20 @@ export function BookingFormModal({
   timezone,
   initialSlot,
   onCreated,
+  onConflict,
+  bookingToReschedule,
 }: BookingFormModalProps) {
+  const formId = useId();
+  const requestPending = useRef(false);
+  const isRescheduling = Boolean(bookingToReschedule);
+  const initialTitle = bookingToReschedule?.title ?? '';
+  const initialComment = bookingToReschedule?.comment ?? '';
+  const initialDate = initialSlot?.isoDate;
+  const initialStartTime = initialSlot?.startTime;
+  const initialDuration = initialSlot?.durationMinutes;
   const [slot, setSlot] = useState<FilterSlot>(() => {
     const base = buildDefaultSlot(timezone);
-    return { ...base, ...initialSlot };
+    return clampSlotDuration({ ...base, ...initialSlot });
   });
   const [title, setTitle] = useState('');
   const [comment, setComment] = useState('');
@@ -71,32 +84,56 @@ export function BookingFormModal({
   const [conflict, setConflict] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
+  const closeForm = useCallback(() => {
+    if (!requestPending.current) onClose();
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
     const base = buildDefaultSlot(timezone);
-    setSlot({ ...base, ...initialSlot });
-    setTitle('');
-    setComment('');
+    setSlot(
+      clampSlotDuration({
+        isoDate: initialDate ?? base.isoDate,
+        startTime: initialStartTime ?? base.startTime,
+        durationMinutes: initialDuration ?? base.durationMinutes,
+      }),
+    );
+    setTitle(initialTitle);
+    setComment(initialComment);
     setErrors({});
     setConflict(null);
     setServerError(null);
     setTouched(false);
-  }, [open, timezone, initialSlot?.isoDate, initialSlot?.startTime, initialSlot?.durationMinutes]);
+  }, [
+    open,
+    timezone,
+    initialDate,
+    initialStartTime,
+    initialDuration,
+    initialTitle,
+    initialComment,
+  ]);
 
   const maxDuration = maxDurationForStart(slot.startTime);
   const durationOptions = useMemo(
-    () => DEFAULT_DURATION_OPTIONS.filter((minutes) => minutes <= maxDuration),
-    [maxDuration],
+    () =>
+      Array.from(
+        new Set([...DEFAULT_DURATION_OPTIONS, ...(initialDuration ? [initialDuration] : [])]),
+      )
+        .filter((minutes) => minutes <= maxDuration)
+        .sort((a, b) => a - b),
+    [initialDuration, maxDuration],
   );
 
   const interval = useMemo(() => slotToInterval(slot, timezone), [slot, timezone]);
 
+  const endLabel = formatHm(
+    partsFromMinutes(parseTime(slot.startTime).minutes + slot.durationMinutes),
+  );
   const previewLabel = (() => {
     const dateLabel = toDateLabel(slot.isoDate);
     const startLabel = slot.startTime;
-    const endParts = partsFromMinutes(parseTime(slot.startTime).minutes + slot.durationMinutes);
-    return `Бронирование на ${dateLabel}, ${startLabel} до ${formatHm(endParts)} (${minutesToLabel(slot.durationMinutes)})`;
+    return `Бронирование на ${dateLabel}, ${startLabel} до ${endLabel} (${minutesToLabel(slot.durationMinutes)})`;
   })();
 
   const validate = (): FormErrors => {
@@ -116,50 +153,79 @@ export function BookingFormModal({
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (requestPending.current) return;
     setTouched(true);
     setConflict(null);
     setServerError(null);
     const next = validate();
     setErrors(next);
-    if (Object.keys(next).length > 0) return;
+    const firstError = Object.keys(next)[0];
+    if (firstError) {
+      document.getElementById(`${formId}-${firstError}`)?.focus();
+      return;
+    }
 
+    requestPending.current = true;
     setSubmitting(true);
     try {
-      const booking = await api.createBooking({
-        roomId: room.id,
-        title: title.trim(),
-        comment: comment.trim() ? comment.trim() : null,
+      const times = {
         startsAt: interval.startsAt.toISOString(),
         endsAt: interval.endsAt.toISOString(),
-      });
+      };
+      const booking = bookingToReschedule
+        ? await api.rescheduleBooking(bookingToReschedule.id, times)
+        : await api.createBooking({
+            roomId: room.id,
+            title: title.trim(),
+            comment: comment.trim() || null,
+            ...times,
+          });
       onCreated(booking);
     } catch (error) {
       if (error instanceof ApiError && error.isConflict) {
         setConflict(error.message);
+        onConflict?.(slot.isoDate);
       } else if (error instanceof ApiError) {
         setServerError(error.message);
       } else {
-        setServerError('Не удалось создать бронирование');
+        setServerError(
+          isRescheduling ? 'Не удалось перенести бронирование' : 'Не удалось создать бронирование',
+        );
       }
     } finally {
+      requestPending.current = false;
       setSubmitting(false);
     }
   };
 
   const errorsToShow = touched ? errors : {};
+  const inputAccessibility = (name: keyof FormErrors) => ({
+    id: `${formId}-${name}`,
+    'aria-invalid': Boolean(errorsToShow[name]),
+    'aria-describedby': errorsToShow[name] ? `${formId}-${name}-error` : undefined,
+  });
+  const modalTitle = isRescheduling ? 'Перенос бронирования' : 'Новое бронирование';
   const minDate = computeMinIsoDate(timezone);
   const maxDate = computeMaxIsoDate(timezone);
 
   if (conflict) {
     return (
-      <Modal open={open} onClose={onClose} size="sm" ariaLabel="Конфликт бронирования">
+      <Modal
+        key="conflict"
+        open={open}
+        onClose={closeForm}
+        size="sm"
+        ariaLabel="Конфликт бронирования"
+      >
         <div className="flex flex-col items-center gap-3 text-center">
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-danger-50 text-danger-500">
             <AlertIcon size={28} />
           </div>
           <h3 className="text-lg font-semibold text-ink-900">Время уже занято</h3>
           <p className="text-sm text-ink-500">
-            Выбранный интервал был забронирован другим сотрудником. Расписание обновлено.
+            {isRescheduling
+              ? 'Исходная бронь сохранена. Выберите другой интервал.'
+              : 'Выбранный интервал уже занят. Выберите другое время.'}
           </p>
           <Button block onClick={() => setConflict(null)}>
             Выбрать другое время
@@ -171,131 +237,162 @@ export function BookingFormModal({
 
   return (
     <Modal
+      key="form"
       open={open}
-      onClose={onClose}
-      title="Новое бронирование"
-      ariaLabel="Новое бронирование"
+      onClose={closeForm}
+      title={modalTitle}
+      ariaLabel={modalTitle}
       footer={
-        <form className="flex justify-end gap-3" onSubmit={submit}>
-          <Button variant="secondary" type="button" onClick={onClose} disabled={submitting}>
+        <div className="flex justify-end gap-3">
+          <Button variant="secondary" type="button" onClick={closeForm} disabled={submitting}>
             Отмена
           </Button>
-          <Button type="submit" disabled={submitting}>
-            {submitting ? 'Сохраняем…' : 'Забронировать'}
+          <Button type="submit" form={formId} disabled={submitting}>
+            {submitting ? 'Сохраняем…' : isRescheduling ? 'Сохранить перенос' : 'Забронировать'}
           </Button>
-        </form>
+        </div>
       }
     >
-      <form className="flex flex-col gap-4" onSubmit={(event) => event.preventDefault()} noValidate>
-        <p className="text-sm text-ink-500">
-          Переговорная: <span className="font-semibold text-brand-600">{room.name}</span>{' '}
-          <span className="text-ink-500">
-            ({room.office.name}, {room.floor} этаж)
-          </span>
-        </p>
-
-        <Field
-          label={
-            <span>
-              Тема встречи <span className="text-danger-600">*</span>
+      <form id={formId} className="flex flex-col gap-4" onSubmit={submit} noValidate>
+        <fieldset disabled={submitting} className="flex min-w-0 flex-col gap-4">
+          <p className="text-sm text-ink-500">
+            Переговорная: <span className="font-semibold text-brand-600">{room.name}</span>{' '}
+            <span className="text-ink-500">
+              ({room.office.name}, {room.floor} этаж)
             </span>
-          }
-          error={errorsToShow.title}
-        >
-          <input
-            className={inputClass(Boolean(errorsToShow.title))}
-            placeholder="Укажите тему встречи"
-            value={title}
-            maxLength={200}
-            onChange={(event) => setTitle(event.target.value)}
-          />
-        </Field>
+          </p>
 
-        <div className="grid grid-cols-2 gap-4">
-          <Field label="Дата" error={errorsToShow.date}>
-            <DatePickerPopover
-              value={slot.isoDate}
-              min={minDate}
-              max={maxDate}
-              onChange={(isoDate) => setSlot((current) => ({ ...current, isoDate }))}
-              formatLabel={toDateLabel}
-              renderTrigger={({ toggle, label }) => (
-                <button
-                  type="button"
-                  className={triggerClass(Boolean(errorsToShow.date))}
-                  onClick={toggle}
-                >
-                  <CalendarIcon size={16} className="text-ink-400" />
-                  <span className="flex-1 text-left">{label}</span>
-                </button>
-              )}
-            />
-          </Field>
-          <Field label="Время начала" error={errorsToShow.startTime}>
-            <TimePickerPopover
-              value={slot.startTime}
-              onChange={(startTime) => setSlot((current) => ({ ...current, startTime }))}
-              renderTrigger={({ toggle, label }) => (
-                <button
-                  type="button"
-                  className={triggerClass(Boolean(errorsToShow.startTime))}
-                  onClick={toggle}
-                >
-                  <ClockIcon size={16} className="text-ink-400" />
-                  <span className="flex-1 text-left">{label}</span>
-                </button>
-              )}
-            />
-          </Field>
-        </div>
-
-        <Field label="Продолжительность" error={errorsToShow.duration}>
-          <DurationPicker
-            value={Math.min(slot.durationMinutes, maxDuration)}
-            options={durationOptions}
-            onChange={(durationMinutes) =>
-              setSlot((current) => ({ ...current, durationMinutes }))
+          <Field
+            label={
+              <span>
+                Тема встречи <span className="text-danger-600">*</span>
+              </span>
             }
-            renderTrigger={({ toggle, label }) => (
-              <button
-                type="button"
-                className={triggerClass(Boolean(errorsToShow.duration), true)}
-                onClick={toggle}
-              >
-                <span className="flex-1 text-left">
-                  {label} (до{' '}
-                  {formatHm(
-                    partsFromMinutes(parseTime(slot.startTime).minutes + slot.durationMinutes),
-                  )}
-                  )
-                </span>
-              </button>
-            )}
-          />
-        </Field>
+            htmlFor={`${formId}-title`}
+            error={errorsToShow.title}
+            errorId={`${formId}-title-error`}
+          >
+            <input
+              className={inputClass(Boolean(errorsToShow.title))}
+              {...inputAccessibility('title')}
+              readOnly={isRescheduling}
+              placeholder="Укажите тему встречи"
+              value={title}
+              maxLength={200}
+              onChange={(event) => setTitle(event.target.value)}
+            />
+          </Field>
 
-        <Field label="Комментарий">
-          <textarea
-            className={inputClass(false, 'min-h-[70px]')}
-            placeholder="Дополнительная информация для участников встречи…"
-            value={comment}
-            maxLength={2000}
-            onChange={(event) => setComment(event.target.value)}
-          />
-        </Field>
-
-        <div className="rounded-lg border border-brand-200 bg-brand-50 px-3 py-2 text-sm text-brand-700">
-          <span className="inline-flex items-center gap-2">
-            <CheckIcon size={16} className="text-brand-500" />
-            {previewLabel}
-          </span>
-        </div>
-
-        {serverError && (
-          <div className="rounded-lg bg-danger-50 px-3 py-2 text-sm text-danger-600">
-            {serverError}
+          <div className="grid grid-cols-2 gap-4">
+            <Field
+              label="Дата"
+              htmlFor={`${formId}-date`}
+              error={errorsToShow.date}
+              errorId={`${formId}-date-error`}
+            >
+              <DatePickerPopover
+                value={slot.isoDate}
+                min={minDate}
+                max={maxDate}
+                onChange={(isoDate) => setSlot((current) => ({ ...current, isoDate }))}
+                formatLabel={toDateLabel}
+                renderTrigger={({ toggle, label, open }) => (
+                  <button
+                    type="button"
+                    {...inputAccessibility('date')}
+                    aria-label={`Дата: ${label}`}
+                    aria-expanded={open}
+                    className={triggerClass(Boolean(errorsToShow.date))}
+                    onClick={toggle}
+                  >
+                    <CalendarIcon size={16} className="text-ink-400" />
+                    <span className="flex-1 text-left">{label}</span>
+                  </button>
+                )}
+              />
+            </Field>
+            <Field
+              label="Время начала"
+              htmlFor={`${formId}-startTime`}
+              error={errorsToShow.startTime}
+              errorId={`${formId}-startTime-error`}
+            >
+              <TimePickerPopover
+                value={slot.startTime}
+                onChange={(startTime) =>
+                  setSlot((current) => clampSlotDuration({ ...current, startTime }))
+                }
+                renderTrigger={({ toggle, label, open }) => (
+                  <button
+                    type="button"
+                    {...inputAccessibility('startTime')}
+                    aria-label={`Время начала: ${label}`}
+                    aria-expanded={open}
+                    className={triggerClass(Boolean(errorsToShow.startTime))}
+                    onClick={toggle}
+                  >
+                    <ClockIcon size={16} className="text-ink-400" />
+                    <span className="flex-1 text-left">{label}</span>
+                  </button>
+                )}
+              />
+            </Field>
           </div>
-        )}
+
+          <Field
+            label="Продолжительность"
+            htmlFor={`${formId}-duration`}
+            error={errorsToShow.duration}
+            errorId={`${formId}-duration-error`}
+          >
+            <DurationPicker
+              value={slot.durationMinutes}
+              options={durationOptions}
+              onChange={(durationMinutes) =>
+                setSlot((current) => ({ ...current, durationMinutes }))
+              }
+              renderTrigger={({ toggle, label, open }) => (
+                <button
+                  type="button"
+                  {...inputAccessibility('duration')}
+                  aria-label={`Продолжительность: ${label} (до ${endLabel})`}
+                  aria-expanded={open}
+                  className={triggerClass(Boolean(errorsToShow.duration), true)}
+                  onClick={toggle}
+                >
+                  <span className="flex-1 text-left">
+                    {label} (до {endLabel})
+                  </span>
+                </button>
+              )}
+            />
+          </Field>
+
+          <Field label="Комментарий" htmlFor={`${formId}-comment`}>
+            <textarea
+              className={inputClass(false, 'min-h-[70px]')}
+              id={`${formId}-comment`}
+              readOnly={isRescheduling}
+              placeholder="Дополнительная информация для участников встречи…"
+              value={comment}
+              maxLength={2000}
+              onChange={(event) => setComment(event.target.value)}
+            />
+          </Field>
+
+          <div className="rounded-lg border border-brand-200 bg-brand-50 px-3 py-2 text-sm text-brand-700">
+            <span className="inline-flex items-center gap-2">
+              <CheckIcon size={16} className="text-brand-500" />
+              {previewLabel}
+            </span>
+          </div>
+
+          {serverError && (
+            <div role="alert" className="rounded-lg bg-danger-50 px-3 py-2 text-sm text-danger-600">
+              {serverError}
+            </div>
+          )}
+        </fieldset>
       </form>
     </Modal>
   );

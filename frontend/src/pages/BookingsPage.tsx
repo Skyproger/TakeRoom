@@ -1,3 +1,5 @@
+import { BookingFormModal } from '../components/rooms/BookingFormModal';
+import { formatHm, isoDateFromParts, toZonedParts } from '../lib/datetime';
 import { useCallback, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
@@ -18,25 +20,59 @@ import { selectOffices } from '../store/selectors';
 type Tab = 'upcoming' | 'past';
 
 export function BookingsPage() {
+  const reconnectVersion = useAppSelector((state) => state.realtime.reconnectVersion);
   const offices = useAppSelector(selectOffices);
   const [tab, setTab] = useState<Tab>('upcoming');
   const [officeFilter, setOfficeFilter] = useState<string | null>(null);
 
   const fetcher = useCallback(
-    (signal: AbortSignal) =>
-      api.listMyBookings(
+    async (signal: AbortSignal) => {
+      const response = await api.listMyBookings(
         {
           scope: tab,
           officeId: officeFilter ?? undefined,
         },
         signal,
-      ),
+      );
+      return { ...response, scope: tab, officeId: officeFilter };
+    },
     [tab, officeFilter],
   );
 
-  const { data, loading, error, refetch } = useFetch(fetcher, [tab, officeFilter], {
-    keepPreviousData: true,
-  });
+  const { data, loading, error, refetch } = useFetch(
+    fetcher,
+    [tab, officeFilter, reconnectVersion],
+    {
+      keepPreviousData: true,
+    },
+  );
+  // При смене вкладки или офиса старые строки не принадлежат новому запросу.
+  const visibleData = data?.scope === tab && data.officeId === officeFilter ? data : null;
+
+  const upcomingCountFetcher = useCallback(
+    async (signal: AbortSignal) => {
+      const response = await api.listMyBookings(
+        { scope: 'upcoming', officeId: officeFilter ?? undefined },
+        signal,
+      );
+      return { ...response, officeId: officeFilter };
+    },
+    [officeFilter],
+  );
+  const { data: upcomingData, refetch: refetchUpcomingCount } = useFetch(
+    upcomingCountFetcher,
+    [officeFilter, reconnectVersion],
+    {
+      keepPreviousData: true,
+    },
+  );
+  const upcomingForOffice = upcomingData?.officeId === officeFilter ? upcomingData : null;
+  const upcomingCount = (tab === 'upcoming' ? visibleData : upcomingForOffice)?.items.length ?? 0;
+
+  const refreshBookings = useCallback(() => {
+    refetch();
+    refetchUpcomingCount();
+  }, [refetch, refetchUpcomingCount]);
 
   useRealtimeEvent(
     useCallback(
@@ -44,24 +80,17 @@ export function BookingsPage() {
         if (
           event.type === 'booking.created' ||
           event.type === 'booking.cancelled' ||
+          event.type === 'booking.rescheduled' ||
           event.type === 'data.reset'
         ) {
-          refetch();
+          refreshBookings();
         }
       },
-      [refetch],
+      [refreshBookings],
     ),
   );
 
-  const upcomingCountFetcher = useCallback(
-    (signal: AbortSignal) =>
-      api.listMyBookings({ scope: 'upcoming', officeId: officeFilter ?? undefined }, signal),
-    [officeFilter],
-  );
-  const { data: upcomingData } = useFetch(upcomingCountFetcher, [officeFilter], {
-    keepPreviousData: true,
-  });
-
+  const [rescheduleTarget, setRescheduleTarget] = useState<Booking | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -80,7 +109,7 @@ export function BookingsPage() {
     try {
       await api.cancelBooking(booking.id);
       setCancelTarget(null);
-      refetch();
+      refreshBookings();
       setFeedback({
         kind: 'success',
         title: 'Бронирование отменено',
@@ -93,6 +122,12 @@ export function BookingsPage() {
       setCancelling(false);
     }
   };
+
+  function handleRescheduled(booking: Booking) {
+    setRescheduleTarget(null);
+    refreshBookings();
+    setFeedback({ kind: 'success', title: 'Бронирование перенесено', description: booking.title });
+  }
 
   const officeLabel = useMemo(() => {
     if (!officeFilter) return 'Все офисы';
@@ -176,7 +211,7 @@ export function BookingsPage() {
 
       <nav className="flex gap-8 border-b border-ink-200 text-sm font-medium">
         <TabButton active={tab === 'upcoming'} onClick={() => setTab('upcoming')}>
-          Предстоящие ({upcomingData?.items.length ?? 0})
+          Предстоящие ({upcomingCount})
         </TabButton>
         <TabButton active={tab === 'past'} onClick={() => setTab('past')}>
           Прошедшие
@@ -184,13 +219,28 @@ export function BookingsPage() {
       </nav>
 
       <BookingsList
-        loading={loading}
+        loading={loading || (!error && !visibleData)}
         error={error}
-        onRetry={refetch}
-        bookings={data?.items ?? []}
+        onRetry={refreshBookings}
+        bookings={visibleData?.items ?? []}
         tab={tab}
         onCancel={setCancelTarget}
+        onReschedule={setRescheduleTarget}
       />
+
+      {rescheduleTarget && (
+        <BookingFormModal
+          key={rescheduleTarget.id}
+          open
+          room={{ ...rescheduleTarget.room, office: rescheduleTarget.office }}
+          timezone={rescheduleTarget.office.timezone}
+          initialSlot={slotForBooking(rescheduleTarget)}
+          bookingToReschedule={rescheduleTarget}
+          onCreated={handleRescheduled}
+          onConflict={refreshBookings}
+          onClose={() => setRescheduleTarget(null)}
+        />
+      )}
 
       <CancelBookingModal
         open={Boolean(cancelTarget)}
@@ -243,9 +293,18 @@ interface BookingsListProps {
   tab: Tab;
   onRetry: () => void;
   onCancel: (booking: Booking) => void;
+  onReschedule: (booking: Booking) => void;
 }
 
-function BookingsList({ loading, error, bookings, tab, onRetry, onCancel }: BookingsListProps) {
+function BookingsList({
+  loading,
+  error,
+  bookings,
+  tab,
+  onRetry,
+  onCancel,
+  onReschedule,
+}: BookingsListProps) {
   if (loading && bookings.length === 0) {
     return (
       <div className="flex flex-col gap-3">
@@ -294,8 +353,18 @@ function BookingsList({ loading, error, bookings, tab, onRetry, onCancel }: Book
           booking={booking}
           showCancel={tab === 'upcoming'}
           onCancel={tab === 'upcoming' ? onCancel : undefined}
+          onReschedule={tab === 'upcoming' ? onReschedule : undefined}
         />
       ))}
     </div>
   );
+}
+
+function slotForBooking(booking: Booking) {
+  const localStart = toZonedParts(booking.startsAt, booking.office.timezone);
+  return {
+    isoDate: isoDateFromParts(localStart),
+    startTime: formatHm(localStart),
+    durationMinutes: (Date.parse(booking.endsAt) - Date.parse(booking.startsAt)) / 60_000,
+  };
 }

@@ -30,7 +30,10 @@ export async function buildApp(options: AppOptions = {}): Promise<NestFastifyApp
     },
   );
 
-  app.enableCors({ origin: config.corsOrigins });
+  app.enableCors({
+    origin: config.corsOrigins,
+    methods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE'],
+  });
   app.useGlobalFilters(new ApiExceptionFilter());
   // Этот адаптер работает с обычным браузерным WebSocket.
   app.useWebSocketAdapter(new WsAdapter(app));

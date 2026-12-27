@@ -94,7 +94,7 @@ export function RoomFilters({
 
       <Field label="Длительность">
         <DurationPicker
-          value={Math.min(durationMinutes, maxDuration)}
+          value={durationMinutes}
           onChange={onDurationChange}
           options={availableDurations}
           renderTrigger={({ toggle, label }) => (

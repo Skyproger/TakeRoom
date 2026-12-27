@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useMemo } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api/client';
 import type { Office, RoomSummary } from '../api/types';
 import { OfficePicker } from '../components/rooms/OfficePicker';
@@ -8,58 +8,69 @@ import { RoomFilters } from '../components/rooms/RoomFilters';
 import { EmptyState, ErrorState, LoadingSkeleton } from '../components/ui/States';
 import { useFetch } from '../hooks/useFetch';
 import { useRealtimeEvent } from '../hooks/useRealtimeEvent';
-import { buildDefaultSlot, slotToInterval, type FilterSlot } from '../lib/bookingSlots';
+import {
+  buildDefaultSlot,
+  CAPACITY_OPTIONS,
+  clampSlotDuration,
+  slotFromSearchParams,
+  slotToInterval,
+  type FilterSlot,
+} from '../lib/bookingSlots';
 import { selectOffice } from '../store/appSlice';
 import { useAppDispatch, useAppSelector } from '../store/hooks';
 import {
   selectAppError,
   selectAppStatus,
   selectOffices,
-  selectSelectedOffice,
+  selectSelectedOfficeId,
 } from '../store/selectors';
 
 export function RoomsPage() {
+  const reconnectVersion = useAppSelector((state) => state.realtime.reconnectVersion);
   const offices = useAppSelector(selectOffices);
-  const selectedOffice = useAppSelector(selectSelectedOffice);
+  const storedOfficeId = useAppSelector(selectSelectedOfficeId);
   const appStatus = useAppSelector(selectAppStatus);
   const appError = useAppSelector(selectAppError);
   const dispatch = useAppDispatch();
 
-  const [slot, setSlot] = useState<FilterSlot>(() => buildDefaultSlot('Europe/Moscow'));
-  const [slotCustomized, setSlotCustomized] = useState(false);
-  const [minCapacity, setMinCapacity] = useState<number | null>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const officeId = searchParams.get('officeId') ?? storedOfficeId;
+  const selectedOffice =
+    offices.find((office) => office.id === officeId) ?? (offices.length === 1 ? offices[0] : null);
+  const timezone = selectedOffice?.timezone ?? 'Europe/Moscow';
+  const fallbackSlot = useMemo(() => buildDefaultSlot(timezone), [timezone]);
+  const slot = slotFromSearchParams(searchParams) ?? fallbackSlot;
+  const capacity = Number(searchParams.get('capacity'));
+  const minCapacity = CAPACITY_OPTIONS.includes(capacity) ? capacity : null;
 
-  useEffect(() => {
-    if (!selectedOffice || slotCustomized) return;
-    setSlot(buildDefaultSlot(selectedOffice.timezone));
-  }, [selectedOffice, slotCustomized]);
+  function updateFilters(office: Office | null, nextSlot: FilterSlot, nextCapacity: number | null) {
+    const next = new URLSearchParams(searchParams);
+    if (office) next.set('officeId', office.id);
+    next.set('date', nextSlot.isoDate);
+    next.set('start', nextSlot.startTime);
+    next.set('duration', String(nextSlot.durationMinutes));
+    if (nextCapacity === null) next.delete('capacity');
+    else next.set('capacity', String(nextCapacity));
+    if (next.toString() !== searchParams.toString()) setSearchParams(next);
+  }
 
-  useEffect(() => {
-    if (!selectedOffice && offices.length === 1) {
-      dispatch(selectOffice(offices[0].id));
-    }
-  }, [offices, selectedOffice, dispatch]);
-
-  const interval = useMemo(() => {
-    if (!selectedOffice) return null;
-    return slotToInterval(slot, selectedOffice.timezone);
-  }, [selectedOffice, slot]);
+  const interval = selectedOffice ? slotToInterval(slot, timezone) : null;
+  const from = interval?.startsAt.toISOString();
+  const to = interval?.endsAt.toISOString();
+  const roomQueryOffice = selectedOffice?.id;
+  const queryKey = JSON.stringify([roomQueryOffice, from, to, minCapacity]);
 
   const fetchRooms = useCallback(
-    (signal: AbortSignal) => {
-      if (!selectedOffice || !interval) return Promise.resolve({ items: [] });
-      return api.listRooms(
-        {
-          officeId: selectedOffice.id,
-          minCapacity: minCapacity ?? undefined,
-          from: interval.startsAt.toISOString(),
-          to: interval.endsAt.toISOString(),
-        },
+    async (signal: AbortSignal) => {
+      if (!roomQueryOffice || !from || !to) return { items: [], queryKey };
+      const response = await api.listRooms(
+        { officeId: roomQueryOffice, minCapacity: minCapacity ?? undefined, from, to },
         signal,
       );
+      return { ...response, queryKey };
     },
-    [selectedOffice, interval, minCapacity],
+    [roomQueryOffice, from, to, minCapacity, queryKey],
   );
 
   const {
@@ -67,20 +78,21 @@ export function RoomsPage() {
     loading: roomsLoading,
     error: roomsError,
     refetch,
-  } = useFetch(
-    fetchRooms,
-    [selectedOffice?.id, interval?.startsAt.getTime(), interval?.endsAt.getTime(), minCapacity],
-    {
-      enabled: Boolean(selectedOffice && interval),
-      keepPreviousData: true,
-    },
-  );
+  } = useFetch(fetchRooms, [queryKey, reconnectVersion], {
+    enabled: Boolean(interval),
+    keepPreviousData: true,
+  });
+  const currentRooms = roomsResponse?.queryKey === queryKey ? roomsResponse.items : null;
 
   useRealtimeEvent(
     useCallback(
       (event) => {
         if (!selectedOffice) return;
-        if (event.type === 'room.availability_changed' || event.type === 'data.reset') {
+        if (
+          event.type === 'room.availability_changed' ||
+          event.type === 'booking.rescheduled' ||
+          event.type === 'data.reset'
+        ) {
           refetch();
         }
       },
@@ -113,14 +125,31 @@ export function RoomsPage() {
   }
 
   const handleBook = (room: RoomSummary) => {
-    navigate(`/rooms/${encodeURIComponent(room.id)}?compose=1`);
+    const params = new URLSearchParams({
+      compose: '1',
+      date: slot.isoDate,
+      start: slot.startTime,
+      duration: String(slot.durationMinutes),
+    });
+    navigate(`/rooms/${encodeURIComponent(room.id)}?${params}`);
   };
 
   return (
     <div className="rooms-page">
       <header className="page-heading">
         <h1>Переговорные</h1>
-        <OfficePicker />
+        <OfficePicker
+          offices={offices}
+          selectedOffice={selectedOffice}
+          onSelect={(office) => {
+            dispatch(selectOffice(office.id));
+            updateFilters(
+              office,
+              slotFromSearchParams(searchParams) ?? buildDefaultSlot(office.timezone),
+              minCapacity,
+            );
+          }}
+        />
       </header>
 
       <section className="filter-bar">
@@ -131,26 +160,23 @@ export function RoomsPage() {
           startTime={slot.startTime}
           durationMinutes={slot.durationMinutes}
           minCapacity={minCapacity}
-          onDateChange={(isoDate) => {
-            setSlotCustomized(true);
-            setSlot((current) => ({ ...current, isoDate }));
-          }}
-          onStartTimeChange={(startTime) => {
-            setSlotCustomized(true);
-            setSlot((current) => ({ ...current, startTime }));
-          }}
-          onDurationChange={(durationMinutes) => {
-            setSlotCustomized(true);
-            setSlot((current) => ({ ...current, durationMinutes }));
-          }}
-          onCapacityChange={setMinCapacity}
+          onDateChange={(isoDate) =>
+            updateFilters(selectedOffice, { ...slot, isoDate }, minCapacity)
+          }
+          onStartTimeChange={(startTime) =>
+            updateFilters(selectedOffice, clampSlotDuration({ ...slot, startTime }), minCapacity)
+          }
+          onDurationChange={(durationMinutes) =>
+            updateFilters(selectedOffice, { ...slot, durationMinutes }, minCapacity)
+          }
+          onCapacityChange={(value) => updateFilters(selectedOffice, slot, value)}
         />
       </section>
 
       <RoomsContent
         selectedOffice={selectedOffice}
-        rooms={roomsResponse?.items ?? []}
-        loading={roomsLoading}
+        rooms={currentRooms ?? []}
+        loading={roomsLoading || (!roomsError && currentRooms === null)}
         error={roomsError}
         filterEnabled={Boolean(selectedOffice)}
         onRetry={refetch}

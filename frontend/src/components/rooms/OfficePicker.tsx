@@ -1,15 +1,15 @@
-import { useAppDispatch, useAppSelector } from '../../store/hooks';
-import { selectOffice } from '../../store/appSlice';
-import { selectOffices, selectSelectedOffice } from '../../store/selectors';
+import type { Office } from '../../api/types';
 import { CheckIcon, ChevronDownIcon } from '../ui/Icon';
 import { Popover } from '../ui/Popover';
 import { nowInZone, pad2, shortTimezone } from '../../lib/datetime';
 
-export function OfficePicker() {
-  const offices = useAppSelector(selectOffices);
-  const selectedOffice = useAppSelector(selectSelectedOffice);
-  const dispatch = useAppDispatch();
+interface OfficePickerProps {
+  offices: Office[];
+  selectedOffice: Office | null;
+  onSelect: (office: Office) => void;
+}
 
+export function OfficePicker({ offices, selectedOffice, onSelect }: OfficePickerProps) {
   const currentLabel = selectedOffice?.name ?? 'Выберите офис';
 
   const timeLabel = selectedOffice
@@ -47,7 +47,7 @@ export function OfficePicker() {
                     aria-selected={active}
                     className="flex w-full cursor-pointer items-start gap-3 px-4 py-2.5 text-left hover:bg-ink-50"
                     onClick={() => {
-                      dispatch(selectOffice(office.id));
+                      onSelect(office);
                       close();
                     }}
                   >

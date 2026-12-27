@@ -5,12 +5,19 @@ import { pad2, monthShortLabel, toZonedParts, formatRangeHm } from '../../lib/da
 
 interface BookingRowProps {
   booking: Booking;
+  onReschedule?: (booking: Booking) => void;
   onCancel?: (booking: Booking) => void;
   cancelling?: boolean;
   showCancel?: boolean;
 }
 
-export function BookingRow({ booking, onCancel, cancelling, showCancel = true }: BookingRowProps) {
+export function BookingRow({
+  booking,
+  onReschedule,
+  onCancel,
+  cancelling,
+  showCancel = true,
+}: BookingRowProps) {
   const tz = booking.office.timezone;
   const start = toZonedParts(booking.startsAt, tz);
   const end = toZonedParts(booking.endsAt, tz);
@@ -36,16 +43,28 @@ export function BookingRow({ booking, onCancel, cancelling, showCancel = true }:
           </span>
         </div>
       </div>
-      {showCancel && onCancel && (
-        <Button
-          variant="dangerOutline"
-          size="sm"
-          onClick={() => onCancel(booking)}
-          disabled={cancelling}
-        >
-          {cancelling ? 'Отмена…' : 'Отменить'}
-        </Button>
-      )}
+      <div className="flex flex-wrap gap-2">
+        {onReschedule && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onReschedule(booking)}
+            disabled={cancelling}
+          >
+            Перенести
+          </Button>
+        )}
+        {showCancel && onCancel && (
+          <Button
+            variant="dangerOutline"
+            size="sm"
+            onClick={() => onCancel(booking)}
+            disabled={cancelling}
+          >
+            {cancelling ? 'Отмена…' : 'Отменить'}
+          </Button>
+        )}
+      </div>
     </article>
   );
 }

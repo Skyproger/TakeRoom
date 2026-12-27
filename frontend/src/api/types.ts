@@ -59,6 +59,7 @@ export interface RealtimeEvent<T = Record<string, unknown>> {
   type:
     | 'booking.created'
     | 'booking.cancelled'
+    | 'booking.rescheduled'
     | 'room.availability_changed'
     | 'data.reset'
     | string;

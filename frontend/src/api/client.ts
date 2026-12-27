@@ -1,11 +1,5 @@
 import { ApiError } from './errors';
-import type {
-  ApiErrorPayload,
-  Booking,
-  Office,
-  RoomSummary,
-  User,
-} from './types';
+import type { ApiErrorPayload, Booking, Office, RoomSummary, User } from './types';
 
 const API_BASE = '/api/v1';
 
@@ -85,11 +79,7 @@ export const api = {
       signal,
     });
   },
-  getRoomSchedule(
-    roomId: string,
-    range: { from: string; to: string },
-    signal?: AbortSignal,
-  ) {
+  getRoomSchedule(roomId: string, range: { from: string; to: string }, signal?: AbortSignal) {
     return request<ItemsResponse<Booking>>(
       `/rooms/${encodeURIComponent(roomId)}/bookings${toQuery(range)}`,
       { signal },
@@ -104,6 +94,15 @@ export const api = {
     return request<Booking>('/bookings', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+  rescheduleBooking(
+    bookingId: string,
+    interval: Pick<CreateBookingPayload, 'startsAt' | 'endsAt'>,
+  ) {
+    return request<Booking>(`/bookings/${encodeURIComponent(bookingId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(interval),
     });
   },
   cancelBooking(bookingId: string) {

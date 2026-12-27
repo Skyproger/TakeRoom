@@ -44,6 +44,10 @@ export const createBookingSchema = z.object({
   endsAt: isoTimestampSchema,
 });
 
+export const rescheduleBookingSchema = createBookingSchema
+  .pick({ startsAt: true, endsAt: true })
+  .strict();
+
 export function parseRequest<T>(schema: z.ZodType<T>, input: unknown): T {
   const parsed = schema.safeParse(input);
   if (!parsed.success) {

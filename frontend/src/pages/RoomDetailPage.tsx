@@ -12,12 +12,11 @@ import { ErrorState, LoadingSkeleton } from '../components/ui/States';
 import { Toast } from '../components/ui/Toast';
 import { useFetch } from '../hooks/useFetch';
 import { useRealtimeEvent } from '../hooks/useRealtimeEvent';
+import { buildDefaultSlot, slotFromSearchParams } from '../lib/bookingSlots';
 import {
   addDays,
   formatDateShort,
   formatWeekdayFull,
-  isoDateFromParts,
-  nowInZone,
   partsFromIsoDate,
   zonedToUtc,
 } from '../lib/datetime';
@@ -25,9 +24,15 @@ import { useAppSelector } from '../store/hooks';
 import { selectCurrentUser } from '../store/selectors';
 
 export function RoomDetailPage() {
+  const reconnectVersion = useAppSelector((state) => state.realtime.reconnectVersion);
   const { roomId = '' } = useParams();
   const navigate = useNavigate();
   const currentUser = useAppSelector(selectCurrentUser);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedSlot = useMemo(
+    () => (searchParams.get('compose') === '1' ? slotFromSearchParams(searchParams) : null),
+    [searchParams],
+  );
 
   const roomFetcher = useCallback((signal: AbortSignal) => api.getRoom(roomId, signal), [roomId]);
   const {
@@ -39,14 +44,15 @@ export function RoomDetailPage() {
 
   const timezone = room?.office.timezone ?? 'Europe/Moscow';
 
-  const [isoDate, setIsoDate] = useState<string>('');
+  const [isoDate, setIsoDate] = useState<string>(() => requestedSlot?.isoDate ?? '');
   useEffect(() => {
     if (!room) return;
-    const now = nowInZone(room.office.timezone);
-    setIsoDate(
-      (current) => current || isoDateFromParts({ year: now.year, month: now.month, day: now.day }),
-    );
-  }, [room]);
+    if (requestedSlot) {
+      setIsoDate(requestedSlot.isoDate);
+      return;
+    }
+    setIsoDate((current) => current || buildDefaultSlot(room.office.timezone).isoDate);
+  }, [room, requestedSlot]);
 
   const range = useMemo(() => {
     if (!isoDate || !room) return null;
@@ -57,24 +63,27 @@ export function RoomDetailPage() {
     return { from: dayStart.toISOString(), to: dayEnd.toISOString() };
   }, [isoDate, room]);
 
+  const scheduleKey = JSON.stringify([roomId, range?.from, range?.to]);
   const scheduleFetcher = useCallback(
-    (signal: AbortSignal) => {
-      if (!range) return Promise.resolve({ items: [] });
-      return api.getRoomSchedule(roomId, range, signal);
+    async (signal: AbortSignal) => {
+      if (!range) return { items: [], scheduleKey };
+      const response = await api.getRoomSchedule(roomId, range, signal);
+      return { ...response, scheduleKey };
     },
-    [roomId, range],
+    [roomId, range, scheduleKey],
   );
   const {
     data: schedule,
-    loading: scheduleLoading,
     error: scheduleError,
     refetch: refetchSchedule,
-  } = useFetch(scheduleFetcher, [roomId, range?.from, range?.to], {
+  } = useFetch(scheduleFetcher, [scheduleKey, reconnectVersion], {
     enabled: Boolean(range),
     keepPreviousData: true,
   });
 
-  const [searchParams, setSearchParams] = useSearchParams();
+  const visibleSchedule = schedule?.scheduleKey === scheduleKey ? schedule.items : null;
+
+  const [draftDate, setDraftDate] = useState('');
   const [formOpen, setFormOpen] = useState(false);
   const [successToast, setSuccessToast] = useState<Booking | null>(null);
 
@@ -93,7 +102,11 @@ export function RoomDetailPage() {
           refetchSchedule();
           return;
         }
-        if (event.type === 'booking.created' || event.type === 'booking.cancelled') {
+        if (
+          event.type === 'booking.created' ||
+          event.type === 'booking.cancelled' ||
+          event.type === 'booking.rescheduled'
+        ) {
           const booking = (event.data as { booking?: Booking }).booking;
           if (booking?.roomId === roomId) refetchSchedule();
         }
@@ -111,6 +124,9 @@ export function RoomDetailPage() {
     if (searchParams.has('compose')) {
       const next = new URLSearchParams(searchParams);
       next.delete('compose');
+      next.delete('date');
+      next.delete('start');
+      next.delete('duration');
       setSearchParams(next, { replace: true });
     }
   }, [searchParams, setSearchParams]);
@@ -145,14 +161,9 @@ export function RoomDetailPage() {
   })();
 
   const handleCreated = (booking: Booking) => {
-    setFormOpen(false);
+    closeForm();
     setSuccessToast(booking);
     refetchSchedule();
-    if (searchParams.has('compose')) {
-      const next = new URLSearchParams(searchParams);
-      next.delete('compose');
-      setSearchParams(next, { replace: true });
-    }
   };
 
   return (
@@ -189,10 +200,11 @@ export function RoomDetailPage() {
                 const weekday = (jsDate.getUTCDay() + 7) % 7;
                 return formatDateShort({ ...p, weekday });
               }}
-              renderTrigger={({ toggle }) => (
+              renderTrigger={({ toggle, open }) => (
                 <button
                   type="button"
                   onClick={toggle}
+                  aria-expanded={open}
                   className="inline-flex items-center gap-2 rounded-lg border border-ink-200 bg-white px-3 py-2 text-sm text-ink-700 hover:border-ink-300"
                 >
                   <CalendarIcon size={16} className="text-ink-400" />
@@ -208,18 +220,24 @@ export function RoomDetailPage() {
               description={scheduleError.message}
               onRetry={() => refetchSchedule()}
             />
-          ) : scheduleLoading && !schedule ? (
+          ) : !visibleSchedule ? (
             <LoadingSkeleton className="h-[440px] w-full" />
           ) : (
             <ScheduleTimeline
-              bookings={schedule?.items ?? []}
+              bookings={visibleSchedule}
               timezone={timezone}
               currentUserId={currentUser?.id ?? null}
             />
           )}
 
           <div className="flex justify-end">
-            <Button size="lg" onClick={() => setFormOpen(true)}>
+            <Button
+              size="lg"
+              onClick={() => {
+                setDraftDate(isoDate);
+                setFormOpen(true);
+              }}
+            >
               Забронировать комнату
             </Button>
           </div>
@@ -231,8 +249,12 @@ export function RoomDetailPage() {
         onClose={closeForm}
         room={room}
         timezone={timezone}
-        initialSlot={isoDate ? { isoDate } : undefined}
+        initialSlot={requestedSlot ?? (draftDate ? { isoDate: draftDate } : undefined)}
         onCreated={handleCreated}
+        onConflict={(date) => {
+          if (isoDate === date) refetchSchedule();
+          else setIsoDate(date);
+        }}
       />
 
       <Toast

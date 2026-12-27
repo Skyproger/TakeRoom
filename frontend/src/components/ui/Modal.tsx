@@ -26,45 +26,46 @@ export function Modal({
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
+  const focusable = () =>
+    Array.from(
+      dialogRef.current?.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]',
+      ) ?? [],
+    );
+
   useEffect(() => {
     if (!open) return;
     const previous = document.body.style.overflowY;
     const previousFocus = document.activeElement;
     document.body.style.overflowY = 'hidden';
-    const focusable = () =>
-      Array.from(
-        dialogRef.current?.querySelectorAll<HTMLElement>(
-          'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]',
-        ) ?? [],
-      );
     (focusable()[0] ?? dialogRef.current)?.focus({ preventScroll: true });
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-      if (event.key === 'Tab') {
-        const elements = focusable();
-        const first = elements[0];
-        const last = elements[elements.length - 1];
-        if (!first) {
-          event.preventDefault();
-          return;
-        }
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last?.focus();
-        }
-        if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey);
+
     return () => {
       document.body.style.overflowY = previous;
       if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
-      window.removeEventListener('keydown', onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
+
+  function handleKeyDown(event: React.KeyboardEvent) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+    }
+    if (event.key !== 'Tab') return;
+
+    const elements = focusable();
+    const first = elements[0];
+    const last = elements[elements.length - 1];
+    if (!first) {
+      event.preventDefault();
+    } else if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 
   if (!open) return null;
 
@@ -79,6 +80,7 @@ export function Modal({
     >
       <div
         ref={dialogRef}
+        onKeyDown={handleKeyDown}
         tabIndex={-1}
         aria-labelledby={title && !ariaLabel ? titleId : undefined}
         role="dialog"

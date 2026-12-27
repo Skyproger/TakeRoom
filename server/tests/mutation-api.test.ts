@@ -108,6 +108,49 @@ describe('booking mutation API', () => {
     });
   });
 
+  it('retains the original booking on conflict and permits a move overlapping its own slot', async () => {
+    const app = await buildTestApp();
+    const original = await app.inject({
+      method: 'POST',
+      url: '/api/v1/bookings',
+      payload: validPayload,
+    });
+    expect(original.statusCode).toBe(201);
+    const booking = original.json<{ id: string }>();
+    const url = `/api/v1/bookings/${booking.id}`;
+
+    const conflict = await app.inject({
+      method: 'PATCH',
+      url,
+      payload: { startsAt: '2026-08-19T12:15:00.000Z', endsAt: '2026-08-19T12:45:00.000Z' },
+    });
+    expect(conflict.statusCode).toBe(409);
+    expectRussianError(conflict, 'BOOKING_CONFLICT');
+    const store = app.get(MemoryStore);
+    expect(store.findBooking(booking.id)?.startsAt.toISOString()).toBe(validPayload.startsAt);
+
+    const times = { startsAt: '2026-08-19T10:15:00.000Z', endsAt: '2026-08-19T11:15:00.000Z' };
+    const moved = await app.inject({ method: 'PATCH', url, payload: times });
+    expect(moved.statusCode).toBe(200);
+    expect(moved.json()).toMatchObject({ ...validPayload, ...times, id: booking.id });
+    expect(store.listBookings().filter(({ id }) => id === booking.id)).toHaveLength(1);
+  });
+
+  it.each([
+    ['booking-future-other-user', 403, 'FORBIDDEN'],
+    ['booking-past-current-user', 400, 'BOOKING_NOT_RESCHEDULABLE'],
+    ['missing-booking', 404, 'BOOKING_NOT_FOUND'],
+  ])('refuses to reschedule %s', async (id, status, code) => {
+    const app = await buildTestApp();
+    const response = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/bookings/${id}`,
+      payload: { startsAt: validPayload.startsAt, endsAt: validPayload.endsAt },
+    });
+    expect(response.statusCode).toBe(status);
+    expectRussianError(response, code);
+  });
+
   it('cancels the current users future booking', async () => {
     const app = await buildTestApp();
     const response = await app.inject({

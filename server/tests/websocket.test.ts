@@ -93,6 +93,27 @@ describe('WebSocket API', () => {
     second.close();
   });
 
+  it('broadcasts the saved interval after rescheduling to an overlapping part of the old slot', async () => {
+    const app = await buildTestApp();
+    const client = await connectClient(app);
+    const events = collectEvents(client, 1);
+    const times = { startsAt: '2026-08-19T12:15:00.000Z', endsAt: '2026-08-19T13:15:00.000Z' };
+    const response = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/bookings/booking-future-current-user',
+      payload: times,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(await events).toEqual([
+      expect.objectContaining({
+        type: 'booking.rescheduled',
+        data: { booking: expect.objectContaining({ id: 'booking-future-current-user', ...times }) },
+      }),
+    ]);
+    client.close();
+  });
+
   it('broadcasts the cancelled booking snapshot before released availability', async () => {
     const app = await buildTestApp();
     const client = await connectClient(app);

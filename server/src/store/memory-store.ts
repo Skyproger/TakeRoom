@@ -57,6 +57,15 @@ export class MemoryStore {
     return structuredClone(booking);
   }
 
+  updateBookingInterval(id: string, startsAt: Date, endsAt: Date): Booking | undefined {
+    const index = this.state.bookings.findIndex((booking) => booking.id === id);
+    const booking = this.state.bookings[index];
+    if (!booking) return undefined;
+    const updated = { ...booking, startsAt: new Date(startsAt), endsAt: new Date(endsAt) };
+    this.state.bookings[index] = updated;
+    return structuredClone(updated);
+  }
+
   deleteBooking(id: string): Booking | undefined {
     const index = this.state.bookings.findIndex((booking) => booking.id === id);
     if (index === -1) {

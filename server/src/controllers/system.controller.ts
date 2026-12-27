@@ -24,7 +24,7 @@ export class SystemController {
   @ApiOperation({
     summary: 'WebSocket с обновлениями бронирований',
     description:
-      'События booking.created, booking.cancelled, room.availability_changed и data.reset. Требуется WebSocket upgrade.',
+      'События booking.created, booking.rescheduled, booking.cancelled, room.availability_changed и data.reset. Требуется WebSocket upgrade.',
   })
   websocket() {
     return {

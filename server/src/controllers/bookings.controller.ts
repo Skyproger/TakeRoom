@@ -6,6 +6,7 @@ import {
   HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -18,12 +19,14 @@ import {
   bookingParamsSchema,
   bookingsQuerySchema,
   createBookingSchema,
+  rescheduleBookingSchema,
 } from '../routes/schemas.js';
 import {
   bookingSchema,
   createBookingBodySchema,
   errorResponseSchema,
   itemsSchema,
+  rescheduleBookingBodySchema,
 } from '../routes/openapi-schemas.js';
 
 @ApiTags('Бронирования')
@@ -70,6 +73,28 @@ export class BookingsController {
       endsAt: booking.endsAt.toISOString(),
       available: false,
     });
+    return booking;
+  }
+
+  @Patch(':bookingId')
+  @ApiParam({ name: 'bookingId', type: String })
+  @ApiBody({ schema: rescheduleBookingBodySchema })
+  @ApiResponse({ status: 200, schema: bookingSchema })
+  @ApiResponse({ status: 400, schema: errorResponseSchema })
+  @ApiResponse({ status: 403, schema: errorResponseSchema })
+  @ApiResponse({ status: 404, schema: errorResponseSchema })
+  @ApiResponse({ status: 409, schema: errorResponseSchema })
+  reschedule(
+    @Param(new ValidationPipe(bookingParamsSchema)) params: z.infer<typeof bookingParamsSchema>,
+    @Body(new ValidationPipe(rescheduleBookingSchema))
+    body: z.infer<typeof rescheduleBookingSchema>,
+  ) {
+    const booking = this.bookings.rescheduleBooking(
+      params.bookingId,
+      new Date(body.startsAt),
+      new Date(body.endsAt),
+    );
+    this.realtime.broadcast('booking.rescheduled', { booking });
     return booking;
   }
 

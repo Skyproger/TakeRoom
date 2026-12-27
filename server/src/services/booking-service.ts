@@ -52,33 +52,7 @@ export class BookingService {
   createBooking(input: CreateBookingInput): BookingView {
     const room = this.requireRoom(input.roomId);
     const office = this.requireOffice(room.officeId);
-    validateBookingInterval({
-      room,
-      office,
-      startsAt: input.startsAt,
-      endsAt: input.endsAt,
-      now: this.clock.now(),
-    });
-
-    const conflict = this.store
-      .listBookings()
-      .find(
-        (booking) =>
-          booking.roomId === room.id &&
-          intervalsOverlap(booking.startsAt, booking.endsAt, input.startsAt, input.endsAt),
-      );
-    if (conflict) {
-      throw new AppError(
-        'BOOKING_CONFLICT',
-        409,
-        'Переговорная уже забронирована на выбранное время',
-        {
-          roomId: room.id,
-          startsAt: input.startsAt.toISOString(),
-          endsAt: input.endsAt.toISOString(),
-        },
-      );
-    }
+    this.validateAvailableSlot(room, office, input.startsAt, input.endsAt);
 
     const title = input.title.trim();
     if (!title) {
@@ -96,6 +70,67 @@ export class BookingService {
       createdAt: this.clock.now(),
     });
     return this.toBookingView(booking);
+  }
+
+  rescheduleBooking(id: string, startsAt: Date, endsAt: Date): BookingView {
+    const booking = this.store.findBooking(id);
+    if (!booking) {
+      throw new AppError('BOOKING_NOT_FOUND', 404, 'Бронирование не найдено');
+    }
+    if (booking.userId !== this.store.getCurrentUser().id) {
+      throw new AppError('FORBIDDEN', 403, 'Можно переносить только собственные бронирования');
+    }
+    if (booking.startsAt.getTime() <= this.clock.now().getTime()) {
+      throw new AppError(
+        'BOOKING_NOT_RESCHEDULABLE',
+        400,
+        'Можно переносить только будущие бронирования',
+      );
+    }
+
+    const room = this.requireRoom(booking.roomId);
+    this.validateAvailableSlot(room, this.requireOffice(room.officeId), startsAt, endsAt, id);
+
+    const updated = this.store.updateBookingInterval(id, startsAt, endsAt);
+    if (!updated) throw new AppError('BOOKING_NOT_FOUND', 404, 'Бронирование не найдено');
+    return this.toBookingView(updated);
+  }
+
+  private validateAvailableSlot(
+    room: Room,
+    office: Office,
+    startsAt: Date,
+    endsAt: Date,
+    excludeId?: string,
+  ): void {
+    validateBookingInterval({
+      room,
+      office,
+      startsAt: startsAt,
+      endsAt: endsAt,
+      now: this.clock.now(),
+    });
+
+    const conflict = this.store
+      .listBookings()
+      .find(
+        (booking) =>
+          booking.id !== excludeId &&
+          booking.roomId === room.id &&
+          intervalsOverlap(booking.startsAt, booking.endsAt, startsAt, endsAt),
+      );
+    if (conflict) {
+      throw new AppError(
+        'BOOKING_CONFLICT',
+        409,
+        'Переговорная уже забронирована на выбранное время',
+        {
+          roomId: room.id,
+          startsAt: startsAt.toISOString(),
+          endsAt: endsAt.toISOString(),
+        },
+      );
+    }
   }
 
   cancelBooking(id: string): BookingView {
